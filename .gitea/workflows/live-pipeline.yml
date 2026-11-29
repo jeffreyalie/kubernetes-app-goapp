@@ -108,7 +108,7 @@ jobs:
   # Job 1: Build & push the Docker image (no approval needed)
   # ----------------------------------------------------------------
   build:
-    needs: go-linting
+    needs: namespace-secrets
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
