@@ -1,4 +1,4 @@
-name: (live)
+name: (live) - Complete
 
 # ------------------------------------------------------------------
 # Switch to push: trigger once you've validated this works:
@@ -11,11 +11,15 @@ on:
   workflow_dispatch:
 
 env:
+  VAULT_ADDR:      ${{ secrets.VAULT_ADDR }}
+  VAULT_ROLE_ID:   ${{ secrets.VAULT_ROLE_ID }}
+  VAULT_SECRET_ID: ${{ secrets.VAULT_SECRET_ID }}
+  
   # MicroK8s server IP (update in Gitea org secrets when changing)
   IMAGE_REPO: harbor.local/microk8s/kubernetes-app-goapp-dashboard
   IMAGE_TAG: pr-live-${{ github.run_number }}
   RELEASE_NAME: kubernetes-app-goapp-dashboard
-  HELM_CHART_DIR: helm-chart
+  HELM_CHART_DIR: "./helm-chart"
   HARBOR_ADDRESS: harbor.local
 
 jobs:
@@ -25,7 +29,7 @@ jobs:
   yaml-linting:
     uses: admin/reusable-linting/.gitea/workflows/lint.yaml@main
     with:
-      helm_dir: "./helm-chart"
+      HELM_CHART_DIR: "./helm-chart"
   # ----------------------------------------------------------------
   # Job 0.1: Linting
   # ----------------------------------------------------------------
@@ -33,8 +37,8 @@ jobs:
     needs: yaml-linting
     uses: admin/reusable-linting/.gitea/workflows/go_lint.yaml@main
     with:
-      app_dir: "app"
-      go_ver: "1.26.2"  # check go.mod first
+      APP_DIR: "app"
+      GO_VER: "1.26.2"  # check go.mod first
  
   # ----------------------------------------------------------------
   # Job 0.2: Create name space secrets used within microk8s
@@ -44,11 +48,11 @@ jobs:
     runs-on: ubuntu-latest        # or your self-hosted label
     needs: [go-linting]                 # use your lint job id(s)
     if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    
     env:
-      VAULT_ADDR:      ${{ secrets.VAULT_ADDR }}
-      VAULT_ROLE_ID:   ${{ secrets.VAULT_ROLE_ID }}
-      VAULT_SECRET_ID: ${{ secrets.VAULT_SECRET_ID }}
-      HARBOR_ADDRESS:  ${{ secrets.HARBOR_ADDRESS }}   # or vars.HARBOR_ADDRESS
+      NAMESPACE: live
+      HARBOR_ADDRESS:  ${{ secrets.HARBOR_ADDRESS }}
+
     steps:
       - uses: azure/setup-kubectl@v4
 
@@ -72,7 +76,7 @@ jobs:
       # used by Goapp via opensec() <--- os.Getenv () <--- values.yaml (existingSecretName: "openbao-creds") <--- deployemnt.yaml (env: to container)
       - name: Create openbao-creds in namespaces
         run: |
-          for NS in dev staging; do
+          for NS in $NAMESPACE; do
             kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
             kubectl create secret generic openbao-creds \
               --from-literal=VAULT_ADDR="$VAULT_ADDR" \
@@ -95,7 +99,7 @@ jobs:
 
           for NS in dev staging; do
             kubectl create secret docker-registry harbor-pull \
-              --docker-server="${{ env.HARBOR_ADDRESS }}" \
+              --docker-server="$HARBOR_ADDRESS" \
               --docker-username="$HARBOR_USERNAME" \
               --docker-password="$HARBOR_PASSWORD" \
               -n "$NS" --dry-run=client -o yaml | kubectl apply -f -
