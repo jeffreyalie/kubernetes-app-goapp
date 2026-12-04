@@ -69,7 +69,7 @@ jobs:
           [ -s ~/.kube/config ] || { echo "empty kubeconfig"; exit 1; }
 
       # Used by container to pull image from harbor via deployment.yaml
-      - name: retrieve harbor credentials from OpenBao and create harbor-pull secret in namespaces
+      - name: fetch harbor credentials from OpenBao and create harbor-pull secret in namespaces
         run: |
           HARBOR_SECRET=$(curl -fsSk -H "X-Vault-Token: ${VAULT_TOKEN}" \
             "${VAULT_ADDR}/v1/homelab/data/harbor")
@@ -139,9 +139,9 @@ jobs:
 
               [ -n "$VAULT_TOKEN" ] && [ "$VAULT_TOKEN" != "null" ]
 
-      - name: retrieve harbor credentials from OpenBao and create harbor-pull secret in namespaces
+      - name: fetch harbor credentials from OpenBao and create harbor-pull secret in namespaces
         run: |
-          # Retrieve Harbor credentials
+          # Fetch Harbor credentials
           HARBOR_SECRET=$(curl -fsSk \
             -H "X-Vault-Token: ${VAULT_TOKEN}" \
             "${VAULT_ADDR}/v1/homelab/data/harbor")
