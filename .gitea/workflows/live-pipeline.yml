@@ -14,13 +14,6 @@ env:
   VAULT_ADDR:      ${{ secrets.VAULT_ADDR }}
   VAULT_ROLE_ID:   ${{ secrets.VAULT_ROLE_ID }}
   VAULT_SECRET_ID: ${{ secrets.VAULT_SECRET_ID }}
-  
-  # MicroK8s server IP (update in Gitea org secrets when changing)
-  IMAGE_REPO: harbor.local/microk8s/kubernetes-app-goapp-dashboard
-  IMAGE_TAG: pr-live-${{ github.run_number }}
-  RELEASE_NAME: kubernetes-app-goapp-dashboard
-  HELM_CHART_DIR: "./helm-chart"
-  HARBOR_ADDRESS: harbor.local
 
 jobs:
   # ----------------------------------------------------------------
@@ -52,6 +45,7 @@ jobs:
     env:
       NAMESPACE: live
       HARBOR_ADDRESS:  ${{ secrets.HARBOR_ADDRESS }}
+      IMAGEPULLSECRETS: harbor-pull
 
     steps:
       - uses: azure/setup-kubectl@v4
@@ -73,19 +67,9 @@ jobs:
             | jq -r '.data.data.kubeconfig' > ~/.kube/config
           chmod 600 ~/.kube/config
           [ -s ~/.kube/config ] || { echo "empty kubeconfig"; exit 1; }
-      # used by Goapp via opensec() <--- os.Getenv () <--- values.yaml (existingSecretName: "openbao-creds") <--- deployemnt.yaml (env: to container)
-      - name: Create openbao-creds in namespaces
-        run: |
-          for NS in $NAMESPACE; do
-            kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
-            kubectl create secret generic openbao-creds \
-              --from-literal=VAULT_ADDR="$VAULT_ADDR" \
-              --from-literal=VAULT_ROLE_ID="$VAULT_ROLE_ID" \
-              --from-literal=VAULT_SECRET_ID="$VAULT_SECRET_ID" \
-              -n "$NS" --dry-run=client -o yaml | kubectl apply -f -
-          done
+
       # Used by container to pull image from harbor via deployment.yaml
-      - name: Create harbor-pull secret in namespaces
+      - name: retrieve harbor credentials from OpenBao and create harbor-pull secret in namespaces
         run: |
           HARBOR_SECRET=$(curl -fsSk -H "X-Vault-Token: ${VAULT_TOKEN}" \
             "${VAULT_ADDR}/v1/homelab/data/harbor")
@@ -97,8 +81,22 @@ jobs:
           echo "::add-mask::$HARBOR_USERNAME"
           echo "::add-mask::$HARBOR_PASSWORD"
 
-          for NS in dev staging; do
-            kubectl create secret docker-registry harbor-pull \
+      # used by Goapp via opensec() <--- os.Getenv () <--- values.yaml (existingSecretName: "openbao-creds") <--- deployemnt.yaml (env: to container)
+      - name: Create openbao-creds in namespaces
+        run: |
+          for NS in $NAMESPACE; do
+            kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
+            kubectl create secret generic openbao-creds \
+              --from-literal=VAULT_ADDR="$VAULT_ADDR" \
+              --from-literal=VAULT_ROLE_ID="$VAULT_ROLE_ID" \
+              --from-literal=VAULT_SECRET_ID="$VAULT_SECRET_ID" \
+              -n "$NS" --dry-run=client -o yaml | kubectl apply -f -
+          done
+            
+      - name: Create harbor-pull secret in namespaces
+        run: |
+          for NS in $NAMESPACE; do
+            kubectl create secret docker-registry $IMAGEPULLSECRETS \
               --docker-server="$HARBOR_ADDRESS" \
               --docker-username="$HARBOR_USERNAME" \
               --docker-password="$HARBOR_PASSWORD" \
@@ -115,15 +113,18 @@ jobs:
   build:
     needs: namespace-secrets
     runs-on: ubuntu-latest
+
+    env:
+      HARBOR_ADDRESS: harbor.local
+      IMAGE_REPO: harbor.local/microk8s/kubernetes-app-nginx
+      IMAGE_TAG: pr-live-${{ github.run_number }}
+      APP_DIR: "./app"
+
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Connect to Harbor via OpenBao credentials for docker push
-        env:
-          VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
-          VAULT_ROLE_ID: ${{ secrets.VAULT_ROLE_ID }}
-          VAULT_SECRET_ID: ${{ secrets.VAULT_SECRET_ID }}
+      - name: Login to OpenBao
         run: |
           # Authenticate with AppRole
           VAULT_TOKEN=$(curl -s -k -X POST "${VAULT_ADDR}/v1/auth/approle/login" \
@@ -138,6 +139,8 @@ jobs:
 
               [ -n "$VAULT_TOKEN" ] && [ "$VAULT_TOKEN" != "null" ]
 
+      - name: retrieve harbor credentials from OpenBao and create harbor-pull secret in namespaces
+        run: |
           # Retrieve Harbor credentials
           HARBOR_SECRET=$(curl -fsSk \
             -H "X-Vault-Token: ${VAULT_TOKEN}" \
@@ -152,9 +155,10 @@ jobs:
           # Mask credentials in workflow logs
           echo "::add-mask::$HARBOR_USERNAME"
           echo "::add-mask::$HARBOR_PASSWORD"
-
-          # Authenticate Docker
-          printf '%s' "$HARBOR_PASSWORD" | docker login "${{ env.HARBOR_ADDRESS }}" \
+      
+      - name: Authenticate Docker to Harbor
+        run: |
+          printf '%s' "$HARBOR_PASSWORD" | docker login "$HARBOR_ADDRESS" \
             --username "$HARBOR_USERNAME" \
             --password-stdin
 
@@ -163,15 +167,15 @@ jobs:
       - name: Build Docker image
         run: |
           docker build \
-            -t ${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }} \
-            ./app
+            -t "$IMAGE_REPO:$IMAGE_TAG" \
+            "$APP_DIR"
 
       - name: Push to local registry
         run: |
-          docker push ${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }}
+          docker push "$IMAGE_REPO:$IMAGE_TAG"
 
       - name: Summary
-        run: echo "Built and pushed ${{ env.IMAGE_REPO }}:${{ env.IMAGE_TAG }}"
+        run: echo "Built and pushed $IMAGE_REPO:$IMAGE_TAG"
 
   # ----------------------------------------------------------------
   # Job 2: Deploy to live  (requires 'live' environment approval)
@@ -181,8 +185,13 @@ jobs:
     runs-on: ubuntu-latest
 
     env:
+      IMAGE_REPO: harbor.local/microk8s/kubernetes-app-nginx
+      IMAGE_TAG: pr-live-${{ github.run_number }}
+      RELEASE_NAME: kubernetes-app-nginx
       NAMESPACE: live
-      VALUES_FILE: ./helm-chart/values-live.yaml
+      VALUES_FILE: ./helm-chart/kubernetes-app-nginx/values-live.yaml
+      HELM_CHART_PATH: ./helm-chart/kubernetes-app-nginx
+      ACCESS_URL: live.local
 
     steps:
       - name: Checkout
@@ -196,13 +205,8 @@ jobs:
       - name: Install kubectl
         uses: azure/setup-kubectl@v4
 
-      - name: Fetch MicroK8s kubeconfig from OpenBao
-        env:
-          VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
-          VAULT_ROLE_ID: ${{ secrets.VAULT_ROLE_ID }}
-          VAULT_SECRET_ID: ${{ secrets.VAULT_SECRET_ID }}
+      - name: login to OpenBao for runner to fetch secrets from Vault
         run: |
-          # Authenticate with AppRole
           VAULT_TOKEN=$(curl -s -k -X POST "${VAULT_ADDR}/v1/auth/approle/login" \
             -H "Content-Type: application/json" \
             -d "{\"role_id\":\"${VAULT_ROLE_ID}\",\"secret_id\":\"${VAULT_SECRET_ID}\"}" \
@@ -213,40 +217,33 @@ jobs:
             exit 1
           fi
 
-          # Fetch kubeconfig
-          curl -s -k \
-            -H "X-Vault-Token: ${VAULT_TOKEN}" \
+      - name: Fetch kubeconfig
+        run: |
+          mkdir -p ~/.kube
+          curl -fsSk -H "X-Vault-Token: ${VAULT_TOKEN}" \
             "${VAULT_ADDR}/v1/homelab/data/microk8s" \
-            | jq -r '.data.data.kubeconfig' > /tmp/kubeconfig
-
-          if [ ! -s /tmp/kubeconfig ]; then
-            echo "ERROR: kubeconfig fetch failed or empty"
-            exit 1
-          fi
-          echo "Kubeconfig fetched successfully"
+            | jq -r '.data.data.kubeconfig' > ~/.kube/config
+          chmod 600 ~/.kube/config
+          [ -s ~/.kube/config ] || { echo "empty kubeconfig"; exit 1; }
 
       - name: Deploy to live namespace
         run: |
-          export KUBECONFIG=/tmp/kubeconfig
-
-          helm upgrade --install ${{ env.RELEASE_NAME }} ${{env.HELM_CHART_DIR}} \
-            --namespace ${{env.NAMESPACE}} \
+          helm upgrade --install $RELEASE_NAME $HELM_CHART_PATH \
+            --namespace $NAMESPACE \
             --create-namespace \
-            --values ${{env.VALUES_FILE}} \
-            --set image.repository=${{ env.IMAGE_REPO }} \
-            --set image.tag=${{ env.IMAGE_TAG }} \
+            --values $VALUES_FILE \
+            --set image.repository=$IMAGE_REPO \
+            --set image.tag=$IMAGE_TAG \
             --wait --timeout 2m
 
       - name: Verify rollout
         run: |
-          export KUBECONFIG=/tmp/kubeconfig
-          kubectl rollout restart deployment/${{ env.RELEASE_NAME }} -n ${{ env.NAMESPACE }}
-          kubectl rollout status deployment/${{ env.RELEASE_NAME }} -n ${{ env.NAMESPACE }} --timeout=90s
+          kubectl rollout status deployment/$RELEASE_NAME -n $NAMESPACE --timeout=90s
 
-          echo "${{ env.RELEASE_NAME }} restarted successfully"
+          echo "$RELEASE_NAME deployed successfully"
 
       - name: Cleanup kubeconfig
         if: always()
         run: |
-          rm -f /tmp/kubeconfig
+          rm -f ~/.kube/config && echo "Cleaned up kubeconfig" || echo "No kubeconfig to clean up"
           echo "PR pipeline completed successfully"

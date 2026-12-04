@@ -17,6 +17,7 @@ env:
   RELEASE_NAME: kubernetes-app-goapp-dashboard
   HELM_CHART_DIR: helm-chart
   HARBOR_ADDRESS: harbor.local
+  
 
 jobs:
   # ----------------------------------------------------------------
@@ -25,7 +26,7 @@ jobs:
   yaml-linting:
     uses: admin/reusable-linting/.gitea/workflows/lint.yaml@main
     with:
-      helm_dir: "./helm-chart"
+      HELM_CHART_DIR: "./helm-chart"
   # ----------------------------------------------------------------
   # Job 0.1: Linting
   # ----------------------------------------------------------------
@@ -33,8 +34,8 @@ jobs:
     needs: yaml-linting
     uses: admin/reusable-linting/.gitea/workflows/go_lint.yaml@main
     with:
-      app_dir: "app"
-      go_ver: "1.26.2"  # check go.mod first
+      APP_DIR: "./app"
+      GO_VER: "1.26.2"  # check go.mod first
  
   # ----------------------------------------------------------------
   # Job 0.2: Create name space secrets used within microk8s
@@ -49,10 +50,11 @@ jobs:
       VAULT_ROLE_ID:   ${{ secrets.VAULT_ROLE_ID }}
       VAULT_SECRET_ID: ${{ secrets.VAULT_SECRET_ID }}
       HARBOR_ADDRESS:  ${{ secrets.HARBOR_ADDRESS }}   # or vars.HARBOR_ADDRESS
+      IMAGEPULLSECRETS: harbor-pull
     steps:
       - uses: azure/setup-kubectl@v4
 
-      - name: Login to OpenBao
+      - name: Login to OpenBao for runner to fetch secrets from Vault
         run: |
           T=$(curl -fsSk -X POST "${VAULT_ADDR}/v1/auth/approle/login" \
               -d "{\"role_id\":\"${VAULT_ROLE_ID}\",\"secret_id\":\"${VAULT_SECRET_ID}\"}" \
@@ -61,7 +63,7 @@ jobs:
           echo "::add-mask::$T"
           echo "VAULT_TOKEN=$T" >> "$GITHUB_ENV"
 
-      - name: Fetch kubeconfig
+      - name: Fetch kubeconfig for runner to use kubectl against microk8s cluster
         run: |
           mkdir -p ~/.kube
           curl -fsSk -H "X-Vault-Token: ${VAULT_TOKEN}" \
@@ -70,9 +72,9 @@ jobs:
           chmod 600 ~/.kube/config
           [ -s ~/.kube/config ] || { echo "empty kubeconfig"; exit 1; }
       # used by Goapp via opensec() <--- os.Getenv () <--- values.yaml (existingSecretName: "openbao-creds") <--- deployemnt.yaml (env: to container)
-      - name: Create openbao-creds in namespaces
+      - name: Create openbao-creds in namespaces for go app to use via opensec() in code
         run: |
-          for NS in dev staging; do
+          for NS in $NAMESPACE; do
             kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
             kubectl create secret generic openbao-creds \
               --from-literal=VAULT_ADDR="$VAULT_ADDR" \
@@ -81,7 +83,7 @@ jobs:
               -n "$NS" --dry-run=client -o yaml | kubectl apply -f -
           done
       # Used by container to pull image from harbor via deployment.yaml
-      - name: Create harbor-pull secret in namespaces
+      - name: Create harbor-pull secret in namespaces for microk8s to pull images from harbor (used by deployment.yaml)
         run: |
           HARBOR_SECRET=$(curl -fsSk -H "X-Vault-Token: ${VAULT_TOKEN}" \
             "${VAULT_ADDR}/v1/homelab/data/harbor")
@@ -93,9 +95,9 @@ jobs:
           echo "::add-mask::$HARBOR_USERNAME"
           echo "::add-mask::$HARBOR_PASSWORD"
 
-          for NS in dev staging; do
-            kubectl create secret docker-registry harbor-pull \
-              --docker-server="${{ env.HARBOR_ADDRESS }}" \
+          for NS in $NAMESPACE; do
+            kubectl create secret docker-registry $IMAGEPULLSECRETS \
+              --docker-server="$HARBOR_ADDRESS" \
               --docker-username="$HARBOR_USERNAME" \
               --docker-password="$HARBOR_PASSWORD" \
               -n "$NS" --dry-run=client -o yaml | kubectl apply -f -
@@ -115,7 +117,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Connect to Harbor via OpenBao credentials for docker push
+      - name: Login to OpenBao
         env:
           VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
           VAULT_ROLE_ID: ${{ secrets.VAULT_ROLE_ID }}
