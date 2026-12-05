@@ -266,7 +266,7 @@ jobs:
           chmod 600 ~/.kube/config
           [ -s ~/.kube/config ] || { echo "empty kubeconfig"; exit 1; }
 
-      - name: Deploy to live namespace
+      - name: Deploy to ${{ env.NAMESPACE }} namespace
         run: |
           set -euo pipefail
 
@@ -295,7 +295,7 @@ jobs:
         run: |
           rm -f ~/.kube/config
           echo "PR pipeline completed successfully"
-          echo "Add $ACCESS_URL to your /etc/hosts file to access the app in live"
+          echo "Add $ACCESS_URL to your /etc/hosts file to access the app in ${{ env.NAMESPACE }}"
 
       - name: Summary
         run: |
@@ -360,7 +360,7 @@ jobs:
           chmod 600 ~/.kube/config
           [ -s ~/.kube/config ] || { echo "empty kubeconfig"; exit 1; }
 
-      - name: Deploy to live namespace
+      - name: Deploy to ${{ env.NAMESPACE }} namespace
         run: |
           set -euo pipefail
 
@@ -389,7 +389,7 @@ jobs:
         run: |
           rm -f ~/.kube/config
           echo "PR pipeline completed successfully"
-          echo "Add $ACCESS_URL to your /etc/hosts file to access the app in live"
+          echo "Add $ACCESS_URL to your /etc/hosts file to access the app in $NAMESPACE"
 
       - name: Summary
         run: |
@@ -454,7 +454,7 @@ jobs:
           chmod 600 ~/.kube/config
           [ -s ~/.kube/config ] || { echo "empty kubeconfig"; exit 1; }
 
-      - name: Deploy to live namespace
+      - name: Deploy to ${{ env.NAMESPACE }} namespace
         run: |
           set -euo pipefail
 
@@ -483,7 +483,7 @@ jobs:
         run: |
           rm -f ~/.kube/config
           echo "PR pipeline completed successfully"
-          echo "Add $ACCESS_URL to your /etc/hosts file to access the app in live"
+          echo "Add $ACCESS_URL to your /etc/hosts file to access the app in ${{ env.NAMESPACE }}"
 
       - name: Summary
         run: |
