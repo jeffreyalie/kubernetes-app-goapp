@@ -17,7 +17,6 @@ env:
   RELEASE_NAME: kubernetes-app-goapp-dashboard
   HELM_CHART_DIR: helm-chart
   HARBOR_ADDRESS: harbor.local
-  
 
 jobs:
   # ----------------------------------------------------------------
@@ -36,7 +35,7 @@ jobs:
     with:
       APP_DIR: "./app"
       GO_VER: "1.26.2"  # check go.mod first
- 
+
   # ----------------------------------------------------------------
   # Job 0.2: Create name space secrets used within microk8s
   # ----------------------------------------------------------------
@@ -46,10 +45,10 @@ jobs:
     needs: [go-linting]                 # use your lint job id(s)
     if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     env:
-      VAULT_ADDR:      ${{ secrets.VAULT_ADDR }}
-      VAULT_ROLE_ID:   ${{ secrets.VAULT_ROLE_ID }}
+      VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
+      VAULT_ROLE_ID: ${{ secrets.VAULT_ROLE_ID }}
       VAULT_SECRET_ID: ${{ secrets.VAULT_SECRET_ID }}
-      HARBOR_ADDRESS:  ${{ secrets.HARBOR_ADDRESS }}   # or vars.HARBOR_ADDRESS
+      HARBOR_ADDRESS: ${{ secrets.HARBOR_ADDRESS }}   # or vars.HARBOR_ADDRESS
       imagePullSecrets: harbor-pull
     steps:
       - uses: azure/setup-kubectl@v4
@@ -96,7 +95,7 @@ jobs:
           echo "::add-mask::$HARBOR_PASSWORD"
 
           for NS in $NAMESPACE; do
-            kubectl create secret docker-registry $imagePullSecrets \
+            kubectl create secret docker-registry "$imagePullSecrets" \
               --docker-server="$HARBOR_ADDRESS" \
               --docker-username="$HARBOR_USERNAME" \
               --docker-password="$HARBOR_PASSWORD" \

@@ -45,10 +45,10 @@ jobs:
     needs: [go-linting]                 # use your lint job id(s)
     if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     env:
-      VAULT_ADDR:      ${{ secrets.VAULT_ADDR }}
-      VAULT_ROLE_ID:   ${{ secrets.VAULT_ROLE_ID }}
+      VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
+      VAULT_ROLE_ID: ${{ secrets.VAULT_ROLE_ID }}
       VAULT_SECRET_ID: ${{ secrets.VAULT_SECRET_ID }}
-      HARBOR_ADDRESS:  ${{ secrets.HARBOR_ADDRESS }}   # or vars.HARBOR_ADDRESS
+      HARBOR_ADDRESS: ${{ secrets.HARBOR_ADDRESS }}   # or vars.HARBOR_ADDRESS
     steps:
       - uses: azure/setup-kubectl@v4
 
@@ -103,7 +103,7 @@ jobs:
 
       - name: Cleanup
         if: always()
-        run: rm -f ~/.kube/config      
+        run: rm -f ~/.kube/config
 
   # ----------------------------------------------------------------
   # Job 1: Build & push the Docker image (no approval needed)
