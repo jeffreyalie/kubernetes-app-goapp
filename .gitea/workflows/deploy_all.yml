@@ -1,0 +1,489 @@
+name: (dev - staging - live) - complete
+
+on:
+  # pull_request:
+  #   types:
+  #     - opened
+  #     - synchronize
+  #     - reopened
+  #   branches:
+  #     - main
+
+  # push:
+  #   branches:
+  #     - main
+
+  workflow_dispatch:
+    inputs:
+      IMAGE_TAG:
+        description: Harbor image tag to deploy
+        required: true
+        type: string
+      LINT_ONLY:
+        description: Run linting only (skip build and deployment)
+        required: true
+        type: boolean
+        default: false
+
+env:
+  VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
+  imagePullSecrets: harbor-pull
+  existingSecretName: openbao-creds
+  HARBOR_ADDRESS: harbor.local
+  IMAGE_REPO: harbor.local/microk8s/kubernetes-app-nginx
+  IMAGE_TAG: ${{ inputs.IMAGE_TAG }}
+  RELEASE_NAME: kubernetes-app-nginx
+  HELM_CHART_PATH: ./helm-chart/kubernetes-app-nginx
+
+jobs:
+  # ----------------------------------------------------------------
+  # Job 0: yaml, helm and action linting
+  # ----------------------------------------------------------------
+  yaml-linting:
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.LINT_ONLY) }}
+    uses: admin/reusable-linting/.gitea/workflows/lint.yaml@main
+    with:
+      HELM_CHART_PATH: "./helm-chart/kubernetes-app-nginx"
+  # ----------------------------------------------------------------
+  # Job 0.1: Create name space secrets used within microk8s
+  # ----------------------------------------------------------------
+  namespace-secrets:
+    name: Create namespace secrets
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.LINT_ONLY) }}
+    runs-on: ubuntu-latest        # or your self-hosted label
+    needs: [yaml-linting]                 # use your lint job id(s)
+
+    env:
+      NAMESPACE: dev live staging
+
+    steps:
+      - uses: azure/setup-kubectl@v4
+      - name: Login to OpenBao - fetch kubeconfig - fetch harbor secrets - create harbor-pull secret in namespace
+        env:
+          VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
+          VAULT_ROLE_ID: ${{ secrets.VAULT_ROLE_ID }}
+          VAULT_SECRET_ID: ${{ secrets.VAULT_SECRET_ID }}
+
+        run: |
+          set -euo pipefail
+
+          : "${VAULT_ADDR:?VAULT_ADDR is required}"
+          : "${VAULT_ROLE_ID:?VAULT_ROLE_ID is required}"
+          : "${VAULT_SECRET_ID:?VAULT_SECRET_ID is required}"
+
+          # login to openbao and fetch vault token
+          VAULT_TOKEN=$(curl -fsSk -X POST "${VAULT_ADDR}/v1/auth/approle/login" \
+              -H "Content-Type: application/json" \
+              -d "{\"role_id\":\"${VAULT_ROLE_ID}\",\"secret_id\":\"${VAULT_SECRET_ID}\"}" \
+              | jq -r '.auth.client_token // empty')
+          [ -n "$VAULT_TOKEN" ] || { echo "OpenBao login failed"; exit 1; }
+          echo "::add-mask::$VAULT_TOKEN"
+
+          # fetch kubeconfig for kubectl
+          mkdir -p ~/.kube
+          curl -fsSk -H "X-Vault-Token: ${VAULT_TOKEN}" \
+            "${VAULT_ADDR}/v1/homelab/data/microk8s" \
+            | jq -r '.data.data.kubeconfig' > ~/.kube/config
+          chmod 600 ~/.kube/config
+          [ -s ~/.kube/config ] || { echo "empty kubeconfig"; exit 1; }
+          echo "kubeconfig fetched successfully"
+
+          # fetch harbor credentials for creating harbor-pull secret in namespace
+          HARBOR_SECRET=$(curl -fsSk -H "X-Vault-Token: ${VAULT_TOKEN}" \
+            "${VAULT_ADDR}/v1/homelab/data/harbor")
+          HARBOR_USERNAME=$(echo "$HARBOR_SECRET" | jq -r '.data.data.kube_username')
+          HARBOR_PASSWORD=$(echo "$HARBOR_SECRET" | jq -r '.data.data.kube_password')
+          for v in "$HARBOR_USERNAME" "$HARBOR_PASSWORD"; do
+            [ -n "$v" ] && [ "$v" != "null" ] || { echo "missing harbor creds"; exit 1; }
+          done
+          echo "::add-mask::$HARBOR_USERNAME"
+          echo "::add-mask::$HARBOR_PASSWORD"
+
+          # create openabao secrets to namespace
+          : "${NAMESPACE:?NAMESPACE is required}"
+          : "${imagePullSecrets:?imagePullSecrets is required}"
+          : "${HARBOR_ADDRESS:?HARBOR_ADDRESS is required}"
+          for NS in $NAMESPACE; do
+            kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
+            kubectl create secret generic openbao-creds \
+              --from-literal=VAULT_ADDR="$VAULT_ADDR" \
+              --from-literal=VAULT_ROLE_ID="$VAULT_ROLE_ID" \
+              --from-literal=VAULT_SECRET_ID="$VAULT_SECRET_ID" \
+              -n "$NS" --dry-run=client -o yaml | kubectl apply -f -
+          done
+
+          # create harbor-pull secret in namespace
+          : "${NAMESPACE:?NAMESPACE is required}"
+          : "${imagePullSecrets:?imagePullSecrets is required}"
+          : "${HARBOR_ADDRESS:?HARBOR_ADDRESS is required}"
+          for NS in $NAMESPACE; do
+            if kubectl create secret docker-registry "$imagePullSecrets" \
+                --docker-server="$HARBOR_ADDRESS" \
+                --docker-username="$HARBOR_USERNAME" \
+                --docker-password="$HARBOR_PASSWORD" \
+                -n "$NS" --dry-run=client -o yaml | kubectl apply -f -; then
+              echo "$imagePullSecrets secret applied in $NS"
+            else
+              echo "ERROR: failed to apply $imagePullSecrets secret in $NS"
+              exit 1
+            fi
+          done
+
+      - name: Cleanup
+        if: always()
+        run: rm -f ~/.kube/config
+
+  # ----------------------------------------------------------------
+  # Job 1: Build & push the Docker image (no approval needed)
+  # ----------------------------------------------------------------
+  build-docker-image:
+    needs: namespace-secrets
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.LINT_ONLY) }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Login to OpenBao - fetch harbor credentials - docker login to harbor
+
+        env:
+          VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
+          VAULT_ROLE_ID: ${{ secrets.VAULT_ROLE_ID }}
+          VAULT_SECRET_ID: ${{ secrets.VAULT_SECRET_ID }}
+
+        run: |
+          set -euo pipefail
+
+          : "${VAULT_ADDR:?VAULT_ADDR is required}"
+          : "${VAULT_ROLE_ID:?VAULT_ROLE_ID is required}"
+          : "${VAULT_SECRET_ID:?VAULT_SECRET_ID is required}"
+
+          # login to openbao and fetch vault token
+          VAULT_TOKEN=$(curl -fsSk -X POST "${VAULT_ADDR}/v1/auth/approle/login" \
+              -H "Content-Type: application/json" \
+              -d "{\"role_id\":\"${VAULT_ROLE_ID}\",\"secret_id\":\"${VAULT_SECRET_ID}\"}" \
+              | jq -r '.auth.client_token // empty')
+          [ -n "$VAULT_TOKEN" ] || { echo "OpenBao login failed"; exit 1; }
+          echo "::add-mask::$VAULT_TOKEN"
+
+          # fetch Harbor credentials
+          HARBOR_SECRET=$(curl -fsSk \
+            -H "X-Vault-Token: ${VAULT_TOKEN}" \
+            "${VAULT_ADDR}/v1/homelab/data/harbor")
+
+          HARBOR_USERNAME=$(echo "$HARBOR_SECRET" | jq -r '.data.data.runner_username')
+          HARBOR_PASSWORD=$(echo "$HARBOR_SECRET" | jq -r '.data.data.runner_password')
+
+          [ -n "$HARBOR_USERNAME" ] && [ "$HARBOR_USERNAME" != "null" ]
+          [ -n "$HARBOR_PASSWORD" ] && [ "$HARBOR_PASSWORD" != "null" ]
+
+          # Mask credentials in workflow logs
+          echo "::add-mask::$HARBOR_USERNAME"
+          echo "::add-mask::$HARBOR_PASSWORD"
+
+          # Authenticate Docker to Harbor
+          : "${HARBOR_USERNAME:?kube_username missing in homelab/data/harbor}"
+          : "${HARBOR_PASSWORD:?kube_password missing in homelab/data/harbor}"
+          : "${HARBOR_ADDRESS:?HARBOR_ADDRESS is required}"
+          printf '%s' "$HARBOR_PASSWORD" | docker login "$HARBOR_ADDRESS" \
+            --username "$HARBOR_USERNAME" \
+            --password-stdin
+
+          echo "Successfully authenticated with ${{ env.HARBOR_ADDRESS }}"
+
+      - name: Build Docker image
+        run: |
+          docker build \
+            -t "$IMAGE_REPO:$IMAGE_TAG" \
+            ./app
+
+      - name: Push to local registry
+        run: |
+          docker push "$IMAGE_REPO:$IMAGE_TAG"
+
+      - name: Summary
+        run: echo Built and pushed "$IMAGE_REPO:$IMAGE_TAG" successfully
+
+  # ----------------------------------------------------------------
+  # Job 2: Deploy to dev  (requires 'dev' environment approval)
+  # ----------------------------------------------------------------
+  deploy-dev:
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.LINT_ONLY) }}
+    needs: build-docker-image
+    runs-on: ubuntu-latest
+
+    environment: dev   # This job requires approval to run in the 'dev' environment
+
+    env:
+      NAMESPACE: dev
+      VALUES_FILE: ./helm-chart/kubernetes-app-nginx/values-dev.yaml
+      ACCESS_URL: dev.nginx.local
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install helm
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v3.16.4'
+
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v4
+
+      - name: login to OpenBao - fetch kubeconfig
+
+        env:
+          VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
+          VAULT_ROLE_ID: ${{ secrets.VAULT_ROLE_ID }}
+          VAULT_SECRET_ID: ${{ secrets.VAULT_SECRET_ID }}
+
+        run: |
+          set -euo pipefail
+
+          : "${VAULT_ADDR:?VAULT_ADDR is required}"
+          : "${VAULT_ROLE_ID:?VAULT_ROLE_ID is required}"
+          : "${VAULT_SECRET_ID:?VAULT_SECRET_ID is required}"
+
+          # login to openbao and fetch vault token
+           VAULT_TOKEN=$(curl -fsSk -X POST "${VAULT_ADDR}/v1/auth/approle/login" \
+              -H "Content-Type: application/json" \
+              -d "{\"role_id\":\"${VAULT_ROLE_ID}\",\"secret_id\":\"${VAULT_SECRET_ID}\"}" \
+              | jq -r '.auth.client_token // empty')
+          [ -n "$VAULT_TOKEN" ] || { echo "OpenBao login failed"; exit 1; }
+          echo "::add-mask::$VAULT_TOKEN"
+
+          # fetch kubeconfig
+          mkdir -p ~/.kube
+          curl -fsSk -H "X-Vault-Token: ${VAULT_TOKEN}" \
+            "${VAULT_ADDR}/v1/homelab/data/microk8s" \
+            | jq -r '.data.data.kubeconfig' > ~/.kube/config
+          chmod 600 ~/.kube/config
+          [ -s ~/.kube/config ] || { echo "empty kubeconfig"; exit 1; }
+
+      - name: Deploy to live namespace
+        run: |
+          set -euo pipefail
+
+          : "${NAMESPACE:?NAMESPACE is required}"
+          : "${IMAGE_REPO:?IMAGE_REPO is required}"
+          : "${IMAGE_TAG:?IMAGE_TAG is required}"
+          : "${RELEASE_NAME:?RELEASE_NAME is required}"
+
+          helm upgrade --install "$RELEASE_NAME" "$HELM_CHART_PATH" \
+            --namespace "$NAMESPACE" \
+            --create-namespace \
+            --values "$VALUES_FILE" \
+            --set image.repository="$IMAGE_REPO" \
+            --set image.tag="$IMAGE_TAG" \
+            --wait --timeout 2m
+
+            echo "$RELEASE_NAME" deployed to "$NAMESPACE" successfully
+
+      - name: Verify rollout
+        run: |
+          kubectl rollout status deployment/"$RELEASE_NAME" -n "$NAMESPACE" --timeout=90s
+          echo "$RELEASE_NAME" restarted successfully
+
+      - name: Cleanup kubeconfig
+        if: always()
+        run: |
+          rm -f ~/.kube/config
+          echo "PR pipeline completed successfully"
+          echo "Add $ACCESS_URL to your /etc/hosts file to access the app in live"
+
+      - name: Summary
+        run: |
+          echo Image repo is "$IMAGE_REPO"
+          echo Image tag is "$IMAGE_TAG"
+          echo Deployment name is "$RELEASE_NAME"
+          echo Access URL is "$ACCESS_URL"
+  # ----------------------------------------------------------------
+  # Job 3: Deploy to staging  (requires 'staging' environment approval)
+  # ----------------------------------------------------------------
+  deploy-staging:
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.LINT_ONLY) }}
+    needs: deploy-dev
+    runs-on: ubuntu-latest
+
+    environment: staging   # This job requires approval to run in the 'staging' environment
+
+    env:
+      NAMESPACE: staging
+      VALUES_FILE: ./helm-chart/kubernetes-app-nginx/values-staging.yaml
+      ACCESS_URL: staging.nginx.local
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install helm
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v3.16.4'
+
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v4
+
+      - name: login to OpenBao - fetch kubeconfig
+
+        env:
+          VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
+          VAULT_ROLE_ID: ${{ secrets.VAULT_ROLE_ID }}
+          VAULT_SECRET_ID: ${{ secrets.VAULT_SECRET_ID }}
+
+        run: |
+          set -euo pipefail
+
+          : "${VAULT_ADDR:?VAULT_ADDR is required}"
+          : "${VAULT_ROLE_ID:?VAULT_ROLE_ID is required}"
+          : "${VAULT_SECRET_ID:?VAULT_SECRET_ID is required}"
+
+          # login to openbao and fetch vault token
+           VAULT_TOKEN=$(curl -fsSk -X POST "${VAULT_ADDR}/v1/auth/approle/login" \
+              -H "Content-Type: application/json" \
+              -d "{\"role_id\":\"${VAULT_ROLE_ID}\",\"secret_id\":\"${VAULT_SECRET_ID}\"}" \
+              | jq -r '.auth.client_token // empty')
+          [ -n "$VAULT_TOKEN" ] || { echo "OpenBao login failed"; exit 1; }
+          echo "::add-mask::$VAULT_TOKEN"
+
+          # fetch kubeconfig
+          mkdir -p ~/.kube
+          curl -fsSk -H "X-Vault-Token: ${VAULT_TOKEN}" \
+            "${VAULT_ADDR}/v1/homelab/data/microk8s" \
+            | jq -r '.data.data.kubeconfig' > ~/.kube/config
+          chmod 600 ~/.kube/config
+          [ -s ~/.kube/config ] || { echo "empty kubeconfig"; exit 1; }
+
+      - name: Deploy to live namespace
+        run: |
+          set -euo pipefail
+
+          : "${NAMESPACE:?NAMESPACE is required}"
+          : "${IMAGE_REPO:?IMAGE_REPO is required}"
+          : "${IMAGE_TAG:?IMAGE_TAG is required}"
+          : "${RELEASE_NAME:?RELEASE_NAME is required}"
+
+          helm upgrade --install "$RELEASE_NAME" "$HELM_CHART_PATH" \
+            --namespace "$NAMESPACE" \
+            --create-namespace \
+            --values "$VALUES_FILE" \
+            --set image.repository="$IMAGE_REPO" \
+            --set image.tag="$IMAGE_TAG" \
+            --wait --timeout 2m
+
+            echo "$RELEASE_NAME" deployed to "$NAMESPACE" successfully
+
+      - name: Verify rollout
+        run: |
+          kubectl rollout status deployment/"$RELEASE_NAME" -n "$NAMESPACE" --timeout=90s
+          echo "$RELEASE_NAME" restarted successfully
+
+      - name: Cleanup kubeconfig
+        if: always()
+        run: |
+          rm -f ~/.kube/config
+          echo "PR pipeline completed successfully"
+          echo "Add $ACCESS_URL to your /etc/hosts file to access the app in live"
+
+      - name: Summary
+        run: |
+          echo Image repo is "$IMAGE_REPO"
+          echo Image tag is "$IMAGE_TAG"
+          echo Deployment name is "$RELEASE_NAME"
+          echo Access URL is "$ACCESS_URL"
+  # ----------------------------------------------------------------
+  # Job 4: Deploy to live  (requires 'live' environment approval)
+  # ----------------------------------------------------------------
+  deploy-live:
+    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.LINT_ONLY) }}
+    needs: deploy-staging
+    runs-on: ubuntu-latest
+
+    environment: live   # This job requires approval to run in the 'live' environment
+
+    env:
+      NAMESPACE: live
+      VALUES_FILE: ./helm-chart/kubernetes-app-nginx/values-live.yaml
+      ACCESS_URL: live.nginx.local
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install helm
+        uses: azure/setup-helm@v4
+        with:
+          version: 'v3.16.4'
+
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v4
+
+      - name: login to OpenBao - fetch kubeconfig
+
+        env:
+          VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
+          VAULT_ROLE_ID: ${{ secrets.VAULT_ROLE_ID }}
+          VAULT_SECRET_ID: ${{ secrets.VAULT_SECRET_ID }}
+
+        run: |
+          set -euo pipefail
+
+          : "${VAULT_ADDR:?VAULT_ADDR is required}"
+          : "${VAULT_ROLE_ID:?VAULT_ROLE_ID is required}"
+          : "${VAULT_SECRET_ID:?VAULT_SECRET_ID is required}"
+
+          # login to openbao and fetch vault token
+           VAULT_TOKEN=$(curl -fsSk -X POST "${VAULT_ADDR}/v1/auth/approle/login" \
+              -H "Content-Type: application/json" \
+              -d "{\"role_id\":\"${VAULT_ROLE_ID}\",\"secret_id\":\"${VAULT_SECRET_ID}\"}" \
+              | jq -r '.auth.client_token // empty')
+          [ -n "$VAULT_TOKEN" ] || { echo "OpenBao login failed"; exit 1; }
+          echo "::add-mask::$VAULT_TOKEN"
+
+          # fetch kubeconfig
+          mkdir -p ~/.kube
+          curl -fsSk -H "X-Vault-Token: ${VAULT_TOKEN}" \
+            "${VAULT_ADDR}/v1/homelab/data/microk8s" \
+            | jq -r '.data.data.kubeconfig' > ~/.kube/config
+          chmod 600 ~/.kube/config
+          [ -s ~/.kube/config ] || { echo "empty kubeconfig"; exit 1; }
+
+      - name: Deploy to live namespace
+        run: |
+          set -euo pipefail
+
+          : "${NAMESPACE:?NAMESPACE is required}"
+          : "${IMAGE_REPO:?IMAGE_REPO is required}"
+          : "${IMAGE_TAG:?IMAGE_TAG is required}"
+          : "${RELEASE_NAME:?RELEASE_NAME is required}"
+
+          helm upgrade --install "$RELEASE_NAME" "$HELM_CHART_PATH" \
+            --namespace "$NAMESPACE" \
+            --create-namespace \
+            --values "$VALUES_FILE" \
+            --set image.repository="$IMAGE_REPO" \
+            --set image.tag="$IMAGE_TAG" \
+            --wait --timeout 2m
+
+            echo "$RELEASE_NAME" deployed to "$NAMESPACE" successfully
+
+      - name: Verify rollout
+        run: |
+          kubectl rollout status deployment/"$RELEASE_NAME" -n "$NAMESPACE" --timeout=90s
+          echo "$RELEASE_NAME" restarted successfully
+
+      - name: Cleanup kubeconfig
+        if: always()
+        run: |
+          rm -f ~/.kube/config
+          echo "PR pipeline completed successfully"
+          echo "Add $ACCESS_URL to your /etc/hosts file to access the app in live"
+
+      - name: Summary
+        run: |
+          echo Image repo is "$IMAGE_REPO"
+          echo Image tag is "$IMAGE_TAG"
+          echo Deployment name is "$RELEASE_NAME"
+          echo Access URL is "$ACCESS_URL"

@@ -50,7 +50,7 @@ jobs:
       VAULT_ROLE_ID:   ${{ secrets.VAULT_ROLE_ID }}
       VAULT_SECRET_ID: ${{ secrets.VAULT_SECRET_ID }}
       HARBOR_ADDRESS:  ${{ secrets.HARBOR_ADDRESS }}   # or vars.HARBOR_ADDRESS
-      IMAGEPULLSECRETS: harbor-pull
+      imagePullSecrets: harbor-pull
     steps:
       - uses: azure/setup-kubectl@v4
 
@@ -96,7 +96,7 @@ jobs:
           echo "::add-mask::$HARBOR_PASSWORD"
 
           for NS in $NAMESPACE; do
-            kubectl create secret docker-registry $IMAGEPULLSECRETS \
+            kubectl create secret docker-registry $imagePullSecrets \
               --docker-server="$HARBOR_ADDRESS" \
               --docker-username="$HARBOR_USERNAME" \
               --docker-password="$HARBOR_PASSWORD" \

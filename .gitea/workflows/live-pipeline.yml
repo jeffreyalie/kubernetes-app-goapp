@@ -45,7 +45,7 @@ jobs:
     env:
       NAMESPACE: live
       HARBOR_ADDRESS:  ${{ secrets.HARBOR_ADDRESS }}
-      IMAGEPULLSECRETS: harbor-pull
+      imagePullSecrets: harbor-pull
 
     steps:
       - uses: azure/setup-kubectl@v4
@@ -95,8 +95,10 @@ jobs:
             
       - name: Create harbor-pull secret in namespaces
         run: |
+          set -euo pipefail
+          
           for NS in $NAMESPACE; do
-            kubectl create secret docker-registry $IMAGEPULLSECRETS \
+            kubectl create secret docker-registry $imagePullSecrets \
               --docker-server="$HARBOR_ADDRESS" \
               --docker-username="$HARBOR_USERNAME" \
               --docker-password="$HARBOR_PASSWORD" \
