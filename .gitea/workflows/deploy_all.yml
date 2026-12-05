@@ -27,8 +27,8 @@ on:
 
 env:
   VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
-  imagePullSecrets: harbor-pull
-  existingSecretName: openbao-creds
+  imagePullSecrets: harbor-pull   #<----used by containerd to pull harbor image defined in deployment.yaml (imagePullSecrets: harbor-pull)
+  existingSecretName: openbao-creds   #<----used by Goapp via opensec() <--- os.Getenv () <--- values.yaml (existingSecretName: "openbao-creds") <--- deployemnt.yaml (env: to container)
   HARBOR_ADDRESS: harbor.local
   IMAGE_REPO: harbor.local/microk8s/kubernetes-app-nginx
   IMAGE_TAG: ${{ inputs.IMAGE_TAG }}
@@ -104,12 +104,16 @@ jobs:
           : "${imagePullSecrets:?imagePullSecrets is required}"
           : "${HARBOR_ADDRESS:?HARBOR_ADDRESS is required}"
           for NS in $NAMESPACE; do
-            kubectl create namespace "$NS" --dry-run=client -o yaml | kubectl apply -f -
-            kubectl create secret generic openbao-creds \
+            if kubectl create secret generic $existingSecretName \
               --from-literal=VAULT_ADDR="$VAULT_ADDR" \
               --from-literal=VAULT_ROLE_ID="$VAULT_ROLE_ID" \
               --from-literal=VAULT_SECRET_ID="$VAULT_SECRET_ID" \
-              -n "$NS" --dry-run=client -o yaml | kubectl apply -f -
+              -n "$NS" --dry-run=client -o yaml | kubectl apply -f - ; then
+              echo "$existingSecretName secret applied in $NS"
+            else
+              echo "ERROR: failed to apply $existingSecretName secret in $NS"
+              exit 1
+            fi
           done
 
           # create harbor-pull secret in namespace
