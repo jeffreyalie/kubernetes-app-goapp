@@ -63,6 +63,10 @@ jobs:
       imagePullSecrets: harbor-pull
       existingSecretName: openbao-creds
       NAMESPACE: "dev staging live"
+    secrets:
+      VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
+      VAULT_ROLE_ID: ${{ secrets.VAULT_ROLE_ID }}
+      VAULT_SECRET_ID: ${{ secrets.VAULT_SECRET_ID }}
 
   # ----------------------------------------------------------------
   # Job 2: Build & push the Docker image (no approval needed)
