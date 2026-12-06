@@ -19,7 +19,6 @@ on:
         description: Harbor image tag to deploy
         required: true
         type: string
-        if: ${{ !inputs.LINT_ONLY }}
       LINT_ONLY:
         description: Run linting only (skip build and deployment)
         required: true
