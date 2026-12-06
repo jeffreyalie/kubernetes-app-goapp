@@ -59,7 +59,7 @@ jobs:
     needs: go-linting
 
     env:
-      NAMESPACE: "dev stagin live"
+      NAMESPACE: "dev staging live"
 
     steps:
       - uses: azure/setup-kubectl@v4
