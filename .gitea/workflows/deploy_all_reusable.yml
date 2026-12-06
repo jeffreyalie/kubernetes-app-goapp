@@ -25,123 +25,50 @@ on:
         type: boolean
         default: false
 
-env:
-  VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
-  imagePullSecrets: harbor-pull   # <----used by containerd to pull harbor image defined in deployment.yaml (imagePullSecrets: harbor-pull)
-  existingSecretName: openbao-creds   # <----used by Goapp via opensec() <--- os.Getenv () <--- values.yaml (existingSecretName: "openbao-creds") <--- deployemnt.yaml (env: to container)
-  HARBOR_ADDRESS: harbor.local
-  IMAGE_REPO: harbor.local/microk8s/kubernetes-app-goapp-dashboard
-  IMAGE_TAG: ${{ inputs.IMAGE_TAG }}
-  RELEASE_NAME: kubernetes-app-goapp-dashboard
-  HELM_CHART_PATH: ./helm-chart
+# env:
+#   VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
+#   imagePullSecrets: harbor-pull   # <----used by containerd to pull harbor image defined in deployment.yaml (imagePullSecrets: harbor-pull)
+#   existingSecretName: openbao-creds   # <----used by Goapp via opensec() <--- os.Getenv () <--- values.yaml (existingSecretName: "openbao-creds") <--- deployemnt.yaml (env: to container)
+#   HARBOR_ADDRESS: harbor.local
+#   IMAGE_REPO: harbor.local/microk8s/kubernetes-app-goapp-dashboard
+#   IMAGE_TAG: ${{ inputs.IMAGE_TAG }}
+#   RELEASE_NAME: kubernetes-app-goapp-dashboard
+#   HELM_CHART_PATH: ./helm-chart
 
 jobs:
   # ----------------------------------------------------------------
   # Job 0: yaml, helm and action linting
   # ----------------------------------------------------------------
   yaml-linting:
-    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.LINT_ONLY) }}
     uses: admin/reusable-linting/.gitea/workflows/lint.yaml@main
     with:
       HELM_CHART_PATH: "./helm-chart"
+
+  go-linting:
+    needs: yaml-linting
+    uses: admin/reusable-linting/.gitea/workflows/docker-lint.yaml@main
+    with:
+      APP_DIR: "./app"
+      GO_VER: "1.26.2"  # check go.mod first
+
   # ----------------------------------------------------------------
-  # Job 0.1: Create name space secrets used within microk8s
+  # Job 1: Create name space secrets used within microk8s
   # ----------------------------------------------------------------
   namespace-secrets:
     name: Create namespace secrets
-    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.LINT_ONLY) }}
-    runs-on: ubuntu-latest        # or your self-hosted label
-    needs: [yaml-linting]                 # use your lint job id(s)
+    if: ${{ !inputs.LINT_ONLY }}
+    needs: go-linting
+    uses: admin/reusable-workflows-kubernetes/.gitea/workflows/kubernetes_namespace_secrets.yaml@main
+    with:
+      imagePullSecrets: harbor-pull
+      existingSecretName: openbao-creds
+      NAMESPACE: "dev staging live"
 
-    env:
-      NAMESPACE: dev live staging
-
-    steps:
-      - uses: azure/setup-kubectl@v4
-      - name: Login to OpenBao - fetch kubeconfig - fetch harbor secrets - create harbor-pull secret in namespace
-        env:
-          VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
-          VAULT_ROLE_ID: ${{ secrets.VAULT_ROLE_ID }}
-          VAULT_SECRET_ID: ${{ secrets.VAULT_SECRET_ID }}
-
-        run: |
-          set -euo pipefail
-
-          : "${VAULT_ADDR:?VAULT_ADDR is required}"
-          : "${VAULT_ROLE_ID:?VAULT_ROLE_ID is required}"
-          : "${VAULT_SECRET_ID:?VAULT_SECRET_ID is required}"
-
-          # login to openbao and fetch vault token
-          VAULT_TOKEN=$(curl -fsSk -X POST "${VAULT_ADDR}/v1/auth/approle/login" \
-              -H "Content-Type: application/json" \
-              -d "{\"role_id\":\"${VAULT_ROLE_ID}\",\"secret_id\":\"${VAULT_SECRET_ID}\"}" \
-              | jq -r '.auth.client_token // empty')
-          [ -n "$VAULT_TOKEN" ] || { echo "OpenBao login failed"; exit 1; }
-          echo "::add-mask::$VAULT_TOKEN"
-
-          # fetch kubeconfig for kubectl
-          mkdir -p ~/.kube
-          curl -fsSk -H "X-Vault-Token: ${VAULT_TOKEN}" \
-            "${VAULT_ADDR}/v1/homelab/data/microk8s" \
-            | jq -r '.data.data.kubeconfig' > ~/.kube/config
-          chmod 600 ~/.kube/config
-          [ -s ~/.kube/config ] || { echo "empty kubeconfig"; exit 1; }
-          echo "kubeconfig fetched successfully"
-
-          # fetch harbor credentials for creating harbor-pull secret in namespace
-          HARBOR_SECRET=$(curl -fsSk -H "X-Vault-Token: ${VAULT_TOKEN}" \
-            "${VAULT_ADDR}/v1/homelab/data/harbor")
-          HARBOR_USERNAME=$(echo "$HARBOR_SECRET" | jq -r '.data.data.kube_username')
-          HARBOR_PASSWORD=$(echo "$HARBOR_SECRET" | jq -r '.data.data.kube_password')
-          for v in "$HARBOR_USERNAME" "$HARBOR_PASSWORD"; do
-            [ -n "$v" ] && [ "$v" != "null" ] || { echo "missing harbor creds"; exit 1; }
-          done
-          echo "::add-mask::$HARBOR_USERNAME"
-          echo "::add-mask::$HARBOR_PASSWORD"
-
-          # create openabao secrets to namespace
-          : "${NAMESPACE:?NAMESPACE is required}"
-          : "${imagePullSecrets:?imagePullSecrets is required}"
-          : "${HARBOR_ADDRESS:?HARBOR_ADDRESS is required}"
-          for NS in $NAMESPACE; do
-            if kubectl create secret generic "$existingSecretName" \
-              --from-literal=VAULT_ADDR="$VAULT_ADDR" \
-              --from-literal=VAULT_ROLE_ID="$VAULT_ROLE_ID" \
-              --from-literal=VAULT_SECRET_ID="$VAULT_SECRET_ID" \
-              -n "$NS" --dry-run=client -o yaml | kubectl apply -f - ; then
-              echo "$existingSecretName secret applied in $NS"
-            else
-              echo "ERROR: failed to apply $existingSecretName secret in $NS"
-              exit 1
-            fi
-          done
-
-          # create harbor-pull secret in namespace
-          : "${NAMESPACE:?NAMESPACE is required}"
-          : "${imagePullSecrets:?imagePullSecrets is required}"
-          : "${HARBOR_ADDRESS:?HARBOR_ADDRESS is required}"
-          for NS in $NAMESPACE; do
-            if kubectl create secret docker-registry "$imagePullSecrets" \
-                --docker-server="$HARBOR_ADDRESS" \
-                --docker-username="$HARBOR_USERNAME" \
-                --docker-password="$HARBOR_PASSWORD" \
-                -n "$NS" --dry-run=client -o yaml | kubectl apply -f -; then
-              echo "$imagePullSecrets secret applied in $NS"
-            else
-              echo "ERROR: failed to apply $imagePullSecrets secret in $NS"
-              exit 1
-            fi
-          done
-
-      - name: Cleanup
-        if: always()
-        run: rm -f ~/.kube/config
   # ----------------------------------------------------------------
-  # Job 1: Build & push the Docker image (no approval needed)
+  # Job 2: Build & push the Docker image (no approval needed)
   # ----------------------------------------------------------------
   build-docker-image:
     needs: namespace-secrets
-    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.LINT_ONLY) }}
     uses: admin/reusable-workflows-kubernetes/.gitea/workflows/kubernetes_app_docker_build_push.yaml@main
     with:
       HARBOR_ADDRESS: harbor.local
@@ -153,10 +80,9 @@ jobs:
       VAULT_SECRET_ID: ${{ secrets.VAULT_SECRET_ID }}
 
   # ----------------------------------------------------------------
-  # Job 2: Deploy to dev  (requires 'dev' environment approval)
+  # Job 3: Deploy to dev  (requires 'dev' environment approval)
   # ----------------------------------------------------------------
   deploy-dev:
-    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.LINT_ONLY) }}
     needs: build-docker-image
     uses: admin/reusable-workflows-kubernetes/.gitea/workflows/kubernetes_app_deploy_image.yaml@main
     with:
@@ -175,7 +101,6 @@ jobs:
   # Job 3: Deploy to staging  (requires 'staging' environment approval)
   # ----------------------------------------------------------------
   deploy-staging:
-    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.LINT_ONLY) }}
     needs: deploy-dev
     uses: admin/reusable-workflows-kubernetes/.gitea/workflows/kubernetes_app_deploy_image.yaml@main
     with:
@@ -194,7 +119,6 @@ jobs:
   # Job 4: Deploy to live  (requires 'live' environment approval)
   # ----------------------------------------------------------------
   deploy-live:
-    if: ${{ github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.LINT_ONLY) }}
     needs: deploy-staging
     uses: admin/reusable-workflows-kubernetes/.gitea/workflows/kubernetes_app_deploy_image.yaml@main
     with:
