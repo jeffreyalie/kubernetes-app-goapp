@@ -51,6 +51,7 @@ jobs:
   # Job 0: yaml, helm and action linting
   # ----------------------------------------------------------------
   yaml-linting:
+    needs: validate-inputs
     uses: admin/reusable-linting/.gitea/workflows/lint.yaml@main
     with:
       HELM_CHART_PATH: "./helm-chart"
@@ -68,7 +69,7 @@ jobs:
     name: Create namespace secrets
     if: ${{ !inputs.LINT_ONLY }}
     runs-on: ubuntu-latest
-    needs: [go-linting, validate-inputs]
+    needs: go-linting
 
     env:
       NAMESPACE: "dev stagin live"
