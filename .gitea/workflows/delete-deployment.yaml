@@ -21,6 +21,7 @@ on:
         default: false
 
 env:
+  NAMESPACE: ${{ github.event.inputs.namespace }}
   RELEASE_NAME: kubernetes-app-goapp-dashboard
 
 jobs:
@@ -77,7 +78,7 @@ jobs:
 
           # Use --wait to ensure resources are actually gone before finishing
           helm uninstall "$RELEASE_NAME" \
-            --namespace ${{ github.event.inputs.namespace }} \
+            --namespace $NAMESPACE \
             --wait || echo "Release not found, skipping."
 
       - name: Cleanup kubeconfig
