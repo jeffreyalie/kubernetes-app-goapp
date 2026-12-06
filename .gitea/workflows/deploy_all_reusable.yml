@@ -75,7 +75,6 @@ jobs:
     needs: namespace-secrets
     uses: admin/reusable-workflows-kubernetes/.gitea/workflows/kubernetes_app_docker_build_push.yaml@main
     with:
-      HARBOR_ADDRESS: harbor.local
       IMAGE_REPO: harbor.local/microk8s/kubernetes-app-goapp-dashboard
       IMAGE_TAG: ${{ inputs.IMAGE_TAG }}
     secrets:
