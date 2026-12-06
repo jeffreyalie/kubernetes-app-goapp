@@ -17,8 +17,9 @@ on:
     inputs:
       IMAGE_TAG:
         description: Harbor image tag to deploy
-        required: true
+        required: false
         type: string
+        default: ""
       LINT_ONLY:
         description: Run linting only (skip build and deployment)
         required: true
@@ -36,6 +37,16 @@ env:
   HELM_CHART_PATH: ./helm-chart
 
 jobs:
+
+  validate-inputs:
+    runs-on: ubuntu-latest
+    if: ${{ !inputs.LINT_ONLY }}
+    steps:
+      - name: Require IMAGE_TAG
+        env:
+          IMAGE_TAG: ${{ inputs.IMAGE_TAG }}
+        run: |
+          : "${IMAGE_TAG:?IMAGE_TAG is required unless LINT_ONLY is ticked}"
   # ----------------------------------------------------------------
   # Job 0: yaml, helm and action linting
   # ----------------------------------------------------------------
@@ -57,7 +68,7 @@ jobs:
     name: Create namespace secrets
     if: ${{ !inputs.LINT_ONLY }}
     runs-on: ubuntu-latest
-    needs: go-linting
+    needs: [go-linting, validate-inputs]
 
     env:
       NAMESPACE: "dev stagin live"
