@@ -30,7 +30,6 @@ env:
   VAULT_ADDR: ${{ secrets.VAULT_ADDR }}
   imagePullSecrets: harbor-pull   # <----used by containerd to pull harbor image defined in deployment.yaml (imagePullSecrets: harbor-pull)
   existingSecretName: openbao-creds   # <----used by Goapp via opensec() <--- os.Getenv () <--- values.yaml (existingSecretName: "openbao-creds") <--- deployemnt.yaml (env: to container)
-  HARBOR_ADDRESS: harbor.local
   IMAGE_REPO: harbor.local/microk8s/kubernetes-app-goapp-dashboard
   IMAGE_TAG: ${{ inputs.IMAGE_TAG }}
   RELEASE_NAME: kubernetes-app-goapp-dashboard
@@ -98,6 +97,7 @@ jobs:
           # fetch harbor credentials for creating harbor-pull secret in namespace
           HARBOR_SECRET=$(curl -fsSk -H "X-Vault-Token: ${VAULT_TOKEN}" \
             "${VAULT_ADDR}/v1/homelab/data/harbor")
+          HARBOR_ADDRESS=$(echo "$HARBOR_SECRET" | jq -r '.data.data.harbor_addr')
           HARBOR_USERNAME=$(echo "$HARBOR_SECRET" | jq -r '.data.data.kube_username')
           HARBOR_PASSWORD=$(echo "$HARBOR_SECRET" | jq -r '.data.data.kube_password')
           for v in "$HARBOR_USERNAME" "$HARBOR_PASSWORD"; do
@@ -105,6 +105,7 @@ jobs:
           done
           echo "::add-mask::$HARBOR_USERNAME"
           echo "::add-mask::$HARBOR_PASSWORD"
+          echo "$HARBOR_ADDRESS"
 
           # create openabao secrets to namespace
           : "${NAMESPACE:?NAMESPACE is required}"
