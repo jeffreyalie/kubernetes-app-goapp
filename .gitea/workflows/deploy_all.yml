@@ -108,8 +108,7 @@ jobs:
 
           # create openabao secrets to namespace
           : "${NAMESPACE:?NAMESPACE is required}"
-          : "${imagePullSecrets:?imagePullSecrets is required}"
-          : "${HARBOR_ADDRESS:?HARBOR_ADDRESS is required}"
+          : "${existingSecretName:?existingSecretName is required}"
           for NS in $NAMESPACE; do
             if kubectl create secret generic "$existingSecretName" \
               --from-literal=VAULT_ADDR="$VAULT_ADDR" \
