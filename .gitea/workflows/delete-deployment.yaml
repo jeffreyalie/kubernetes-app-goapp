@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       namespace:
-        description: '⚠️ Select namespace to uninstall from'
+        description: '⚠️ Select namespace to uninstall deployment from'
         required: true
         type: choice
         default: '-- select --'
