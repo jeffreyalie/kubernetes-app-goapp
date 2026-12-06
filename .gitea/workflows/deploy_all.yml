@@ -1,4 +1,4 @@
-name: (dev - staging - live) - complete
+name: (dev - staging - live)
 
 on:
   # pull_request:
