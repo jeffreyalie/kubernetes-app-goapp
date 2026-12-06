@@ -4,20 +4,28 @@ on:
   workflow_dispatch:
     inputs:
       namespace:
-        description: 'Namespace to uninstall from'
+        description: '⚠️ Select namespace to uninstall from'
         required: true
-        # default: 'dev'
         type: choice
+        default: '-- select --'
         options:
+          - '-- select --'
           - dev
           - staging
           - live
+
+      confirm:
+        description: '⚠️ I confirm that I want to uninstall this release'
+        required: true
+        type: boolean
+        default: false
 
 env:
   RELEASE_NAME: kubernetes-app-goapp-dashboard
 
 jobs:
   uninstall:
+    if: ${{ inputs.namespace != '-- select --' && inputs.confirm == true }}
     runs-on: ubuntu-latest
 
     env:
