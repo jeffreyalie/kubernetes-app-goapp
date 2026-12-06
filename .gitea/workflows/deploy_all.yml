@@ -183,6 +183,7 @@ jobs:
             -H "X-Vault-Token: ${VAULT_TOKEN}" \
             "${VAULT_ADDR}/v1/homelab/data/harbor")
 
+          HARBOR_ADDRESS=$(echo "$HARBOR_SECRET" | jq -r '.data.data.harbor_addr')
           HARBOR_USERNAME=$(echo "$HARBOR_SECRET" | jq -r '.data.data.runner_username')
           HARBOR_PASSWORD=$(echo "$HARBOR_SECRET" | jq -r '.data.data.runner_password')
 
