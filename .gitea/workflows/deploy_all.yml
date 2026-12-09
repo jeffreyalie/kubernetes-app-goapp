@@ -281,7 +281,7 @@ jobs:
           chmod 600 ~/.kube/config
           [ -s ~/.kube/config ] || { echo "empty kubeconfig"; exit 1; }
 
-      - name: Deploy to ${{ env.NAMESPACE }} namespace
+      - name: Deploy to dev namespace
         run: |
           set -euo pipefail
 
@@ -374,7 +374,7 @@ jobs:
           chmod 600 ~/.kube/config
           [ -s ~/.kube/config ] || { echo "empty kubeconfig"; exit 1; }
 
-      - name: Deploy to ${{ env.NAMESPACE }} namespace
+      - name: Deploy to staging namespace
         run: |
           set -euo pipefail
 
@@ -467,7 +467,7 @@ jobs:
           chmod 600 ~/.kube/config
           [ -s ~/.kube/config ] || { echo "empty kubeconfig"; exit 1; }
 
-      - name: Deploy to ${{ env.NAMESPACE }} namespace
+      - name: Deploy to live namespace
         run: |
           set -euo pipefail
 
