@@ -243,13 +243,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install helm
-        uses: azure/setup-helm@v4
-        with:
-          version: 'v3.16.4'
+      # - name: Install helm
+      #   uses: azure/setup-helm@v4
+      #   with:
+      #     version: 'v3.16.4'
 
-      - name: Install kubectl
-        uses: azure/setup-kubectl@v4
+      # - name: Install kubectl
+      #   uses: azure/setup-kubectl@v4
 
       - name: login to OpenBao - fetch kubeconfig
 
@@ -336,13 +336,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install helm
-        uses: azure/setup-helm@v4
-        with:
-          version: 'v3.16.4'
+      # - name: Install helm
+      #   uses: azure/setup-helm@v4
+      #   with:
+      #     version: 'v3.16.4'
 
-      - name: Install kubectl
-        uses: azure/setup-kubectl@v4
+      # - name: Install kubectl
+      #   uses: azure/setup-kubectl@v4
 
       - name: login to OpenBao - fetch kubeconfig
 
@@ -429,13 +429,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Install helm
-        uses: azure/setup-helm@v4
-        with:
-          version: 'v3.16.4'
+      # - name: Install helm
+      #   uses: azure/setup-helm@v4
+      #   with:
+      #     version: 'v3.16.4'
 
-      - name: Install kubectl
-        uses: azure/setup-kubectl@v4
+      # - name: Install kubectl
+      #   uses: azure/setup-kubectl@v4
 
       - name: login to OpenBao - fetch kubeconfig
 
