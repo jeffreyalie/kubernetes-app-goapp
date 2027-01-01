@@ -8,6 +8,8 @@ This project implements a Kubernetes application that provides a web interface f
 
 The application is designed for deployment across multiple environments (dev, staging, live) using CI/CD pipelines with Gitea Actions.
 
+![Go-app](images/LXD-dashboard.png)
+
 ## Folder Architecture
 
 ```
